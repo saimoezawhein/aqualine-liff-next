@@ -3,6 +3,9 @@
 import { useEffect, useMemo, useState } from "react";
 import liff from "@line/liff";
 
+// Edit this value directly if you want to set LIFF ID in code.
+const LIFF_ID = "2009872919-lcK3GIlc";
+
 type LiffProfile = {
   userId: string;
   displayName: string;
@@ -16,7 +19,7 @@ export default function Home() {
   const [loggedIn, setLoggedIn] = useState(false);
   const [profile, setProfile] = useState<LiffProfile | null>(null);
 
-  const liffId = useMemo(() => process.env.NEXT_PUBLIC_LIFF_ID ?? "", []);
+  const liffId = useMemo(() => process.env.NEXT_PUBLIC_LIFF_ID ?? LIFF_ID, []);
 
   useEffect(() => {
     const initLiff = async () => {
