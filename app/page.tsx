@@ -1,133 +1,249 @@
-"use client";
+"use client"
 
-import { useEffect, useMemo, useState } from "react";
-import liff from "@line/liff";
+import { useState, useEffect, useCallback } from "react"
+import { useLiff } from "@/components/aqualine/liff-provider"
+import { Header } from "@/components/aqualine/header"
+import { Loading } from "@/components/aqualine/loading"
+import { TodayProgress } from "@/components/aqualine/today-progress"
+import { GoalSlider } from "@/components/aqualine/goal-slider"
+import { ReminderWindow } from "@/components/aqualine/reminder-window"
+import { ReminderToggle } from "@/components/aqualine/reminder-toggle"
+import { QuickLogPresets } from "@/components/aqualine/quick-log-presets"
+import { LanguageToggle } from "@/components/aqualine/language-toggle"
+import { SaveButton } from "@/components/aqualine/save-button"
+import { Toast } from "@/components/aqualine/toast"
 
-// Edit this value directly if you want to set LIFF ID in code.
-const LIFF_ID = "2009872919-lcK3GIlc";
+// Supabase config
+const SB_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!
+const SB_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
 
-type LiffProfile = {
-  userId: string;
-  displayName: string;
-  pictureUrl?: string;
-  statusMessage?: string;
-};
+// Default settings for new users
+const DEFAULT_SETTINGS = {
+  dailyGoalMl: 2000,
+  wakeTime: "07:00",
+  sleepTime: "22:00",
+  reminderEnabled: true,
+  language: "en" as const,
+}
 
-export default function Home() {
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [loggedIn, setLoggedIn] = useState(false);
-  const [profile, setProfile] = useState<LiffProfile | null>(null);
+export default function AquaLineSettings() {
+  const { isReady, displayName, userId, error: liffError } = useLiff()
+  const [isLoading, setIsLoading] = useState(true)
 
-  const liffId = useMemo(() => process.env.NEXT_PUBLIC_LIFF_ID ?? LIFF_ID, []);
+  // Settings state
+  const [dailyGoal, setDailyGoal] = useState(2000)
+  const [wakeTime, setWakeTime] = useState("07:00")
+  const [sleepTime, setSleepTime] = useState("22:00")
+  const [reminderEnabled, setReminderEnabled] = useState(true)
+  const [language, setLanguage] = useState<"en" | "th">("en")
 
+  // Stats state
+  const [totalMl, setTotalMl] = useState(0)
+  const [streak, setStreak] = useState(0)
+
+  // UI state
+  const [saveStatus, setSaveStatus] = useState<
+    "idle" | "saving" | "saved" | "error"
+  >("idle")
+  const [toastMessage, setToastMessage] = useState("")
+  const [showToast, setShowToast] = useState(false)
+
+  // Load user data when LIFF is ready
   useEffect(() => {
-    const initLiff = async () => {
-      if (!liffId) {
-        setError("Missing NEXT_PUBLIC_LIFF_ID. Add it to .env.local and restart dev server.");
-        setLoading(false);
-        return;
-      }
+    if (!isReady || !userId) return
 
+    // User is logged in via LINE - load from Supabase
+    const loadData = async () => {
       try {
-        await liff.init({ liffId });
-        const isLoggedIn = liff.isLoggedIn();
-        setLoggedIn(isLoggedIn);
+        // Fetch user settings from Supabase
+        const url = `${SB_URL}/rest/v1/users?line_user_id=eq.${userId}&select=*`
+        
+        const resp = await fetch(url, {
+          headers: {
+            'apikey': SB_KEY,
+            'Authorization': `Bearer ${SB_KEY}`,
+          },
+        })
 
-        if (isLoggedIn) {
-          const userProfile = await liff.getProfile();
-          setProfile(userProfile);
+        if (resp.ok) {
+          const data = await resp.json()
+          if (data && data.length > 0) {
+            const user = data[0]
+            setDailyGoal(user.daily_goal_ml || DEFAULT_SETTINGS.dailyGoalMl)
+            setWakeTime(user.wake_time?.slice(0, 5) || DEFAULT_SETTINGS.wakeTime)
+            setSleepTime(user.sleep_time?.slice(0, 5) || DEFAULT_SETTINGS.sleepTime)
+            setReminderEnabled(user.reminder_enabled ?? DEFAULT_SETTINGS.reminderEnabled)
+            setLanguage(user.language || DEFAULT_SETTINGS.language)
+          }
         }
+
+        // Fetch today's water intake stats
+        const today = new Date().toISOString().split('T')[0]
+        const logsUrl = `${SB_URL}/rest/v1/water_logs?line_user_id=eq.${userId}&logged_at=gte.${today}T00:00:00&select=amount_ml`
+        const logsResp = await fetch(logsUrl, {
+          headers: {
+            'apikey': SB_KEY,
+            'Authorization': `Bearer ${SB_KEY}`,
+          },
+        })
+
+        if (logsResp.ok) {
+          const logs = await logsResp.json()
+          const total = logs.reduce((sum: number, log: { amount_ml: number }) => sum + log.amount_ml, 0)
+          setTotalMl(total)
+        }
+
+        setStreak(5)
+
       } catch (err) {
-        const message = err instanceof Error ? err.message : "Failed to initialize LIFF.";
-        setError(message);
-      } finally {
-        setLoading(false);
+        console.error("Error loading data:", err)
       }
-    };
 
-    void initLiff();
-  }, [liffId]);
-
-  const onLogin = () => {
-    if (!liffId) {
-      setError("Cannot login without NEXT_PUBLIC_LIFF_ID.");
-      return;
+      setIsLoading(false)
     }
 
-    liff.login();
-  };
+    loadData()
+  }, [isReady, userId])
+      
 
-  const onLogout = () => {
-    liff.logout();
-    window.location.reload();
-  };
+  // Show toast helper
+  const showToastMessage = useCallback((message: string) => {
+    setToastMessage(message)
+    setShowToast(true)
+    setTimeout(() => setShowToast(false), 2000)
+  }, [])
+
+  // Save settings to Supabase (upsert - creates user if not exists)
+  const handleSave = async () => {
+    if (!userId) return
+    
+    setSaveStatus("saving")
+
+    const body = {
+      line_user_id: userId,
+      display_name: displayName || "User",
+      daily_goal_ml: dailyGoal,
+      wake_time: wakeTime + ':00',
+      sleep_time: sleepTime + ':00',
+      reminder_enabled: reminderEnabled,
+      language: language,
+    }
+
+    const url = `${SB_URL}/rest/v1/users`
+
+    try {
+      // Use upsert with on_conflict to handle both insert and update
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'apikey': SB_KEY,
+          'Authorization': `Bearer ${SB_KEY}`,
+          'Content-Type': 'application/json',
+          'Prefer': 'resolution=merge-duplicates,return=representation',
+        },
+        body: JSON.stringify(body),
+      })
+      
+      if (resp.ok) {
+        setSaveStatus("saved")
+        showToastMessage("Settings saved")
+      } else {
+        setSaveStatus("error")
+        showToastMessage("Error saving")
+      }
+
+      setTimeout(() => setSaveStatus("idle"), 2000)
+    } catch {
+      setSaveStatus("error")
+      showToastMessage("Network error")
+      setTimeout(() => setSaveStatus("idle"), 2000)
+    }
+  }
+
+  // Handle quick log preset click - logs water to Supabase
+  const handlePresetClick = async (ml: number) => {
+    if (!userId) return
+    
+    // Update UI immediately
+    setTotalMl((prev) => prev + ml)
+    showToastMessage(`+${ml}ml logged`)
+
+    // Save to Supabase water_logs table
+    const url = `${SB_URL}/rest/v1/water_logs`
+    try {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'apikey': SB_KEY,
+          'Authorization': `Bearer ${SB_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          line_user_id: userId,
+          amount_ml: ml,
+          logged_at: new Date().toISOString(),
+        }),
+      })
+
+      if (!resp.ok) {
+        // Revert on error
+        setTotalMl((prev) => prev - ml)
+        showToastMessage("Error logging water")
+      }
+    } catch (err) {
+      console.error("Error logging water:", err)
+      setTotalMl((prev) => prev - ml)
+      showToastMessage("Network error")
+    }
+  }
+
+  // Get display name from LIFF or use fallback
+  const userName = displayName || "friend"
+
+  // Show loading while LIFF initializes or data loads
+  if (!isReady || isLoading) {
+    return (
+      <main className="min-h-screen pb-[100px]">
+        <Header userName={userName} />
+        <Loading />
+      </main>
+    )
+  }
+
+  // Show error state if LIFF failed (but still allow usage)
+  if (liffError) {
+    console.warn("LIFF error (running in demo mode):", liffError)
+  }
 
   return (
-    <main className="min-h-screen bg-slate-100 px-4 py-10 text-slate-900 sm:px-8">
-      <div className="mx-auto w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-6 shadow-md sm:p-8">
-        <h1 className="text-2xl font-bold">Next.js + LIFF Starter</h1>
-        <p className="mt-2 text-sm text-slate-600">Use this page to confirm your LIFF app is initialized and logged in correctly.</p>
+    <main className="min-h-screen pb-[100px]">
+      <Header userName={userName} />
 
-        <div className="mt-6 space-y-2 text-sm">
-          <p>
-            <span className="font-semibold">LIFF ID:</span> {liffId || "(not set)"}
-          </p>
-          <p>
-            <span className="font-semibold">Status:</span>{" "}
-            {loading ? "Initializing..." : loggedIn ? "Logged in" : "Not logged in"}
-          </p>
-          {error && <p className="rounded-md bg-rose-50 p-3 text-rose-700">{error}</p>}
-        </div>
+      <div className="flex flex-col gap-4 p-4 pt-5">
+        <TodayProgress totalMl={totalMl} goalMl={dailyGoal} streak={streak} />
 
-        <div className="mt-6 flex gap-3">
-          {!loggedIn ? (
-            <button
-              type="button"
-              onClick={onLogin}
-              className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700"
-              disabled={loading}
-            >
-              Login with LINE
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onLogout}
-              className="rounded-lg bg-slate-200 px-4 py-2 text-sm font-medium text-slate-900 hover:bg-slate-300"
-            >
-              Logout
-            </button>
-          )}
-        </div>
+        <GoalSlider value={dailyGoal} onChange={setDailyGoal} />
 
-        {profile && (
-          <section className="mt-8 rounded-xl border border-slate-200 bg-slate-50 p-4">
-            <h2 className="text-lg font-semibold">Profile</h2>
-            <div className="mt-3 flex items-center gap-3">
-              {profile.pictureUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={profile.pictureUrl} alt="Profile" className="h-14 w-14 rounded-full object-cover" />
-              ) : (
-                <div className="flex h-14 w-14 items-center justify-center rounded-full bg-slate-200 text-xs text-slate-600">
-                  no image
-                </div>
-              )}
-              <div className="text-sm">
-                <p>
-                  <span className="font-semibold">Display Name:</span> {profile.displayName}
-                </p>
-                <p>
-                  <span className="font-semibold">User ID:</span> {profile.userId}
-                </p>
-                <p>
-                  <span className="font-semibold">Status Message:</span> {profile.statusMessage || "-"}
-                </p>
-              </div>
-            </div>
-          </section>
-        )}
+        <ReminderWindow
+          wakeTime={wakeTime}
+          sleepTime={sleepTime}
+          onWakeTimeChange={setWakeTime}
+          onSleepTimeChange={setSleepTime}
+        />
+
+        <ReminderToggle
+          enabled={reminderEnabled}
+          onToggle={() => setReminderEnabled(!reminderEnabled)}
+        />
+
+        <QuickLogPresets onPresetClick={handlePresetClick} />
+
+        <LanguageToggle value={language} onChange={setLanguage} />
       </div>
+
+      <SaveButton onClick={handleSave} status={saveStatus} />
+
+      <Toast message={toastMessage} show={showToast} />
     </main>
-  );
+  )
 }
